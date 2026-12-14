@@ -1,0 +1,7 @@
+__pycache__/
+.pytest_cache/
+*.iso
+*.iso.partial
+build/
+!examples/**/build/
+*.egg-info/

@@ -1,0 +1,20 @@
+{
+  "name": "Demo Board",
+  "description": "Example: board firmware, driver blobs, a udev rule and a flashing tool on a Linux live ISO.",
+  "files": [
+    {"source": "build/demo-board-v1.2.bin", "dest": "/firmware/demo-board.bin"},
+    {"source": "build/blobs/*.fw", "dest": "/lib/firmware/demo/", "target": "os"},
+    {"source": "udev/99-demo-board.rules", "dest": "/etc/udev/rules.d/", "target": "os"},
+    {"source": "tools", "dest": "/firmware/tools", "exclude": ["*.tmp", "__pycache__"]},
+    {"source": "release-notes.txt", "dest": "/firmware/", "optional": true}
+  ],
+  "boot": {
+    "menu_title": "Demo Board Flasher",
+    "timeout": 5
+  },
+  "os": {
+    "hostname": "demo-flasher",
+    "autorun": "/firmware/tools/flash-board.sh",
+    "skip_media_check": true
+  }
+}

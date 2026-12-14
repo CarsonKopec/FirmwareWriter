@@ -1,0 +1,2 @@
+Demo board firmware 1.2
+- Example release notes copied into /firmware on the ISO.

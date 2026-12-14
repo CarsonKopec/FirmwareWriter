@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "firmwarewriter"
+version = "0.1.0"
+description = "Copy the firmware files listed in a project's firmware.json into a bootable ISO"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pycdlib>=1.23"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+firmwarewriter = "firmwarewriter.cli:main"
+
+[tool.setuptools]
+packages = ["firmwarewriter"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
