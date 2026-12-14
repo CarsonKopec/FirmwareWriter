@@ -165,8 +165,21 @@ It then shows what it's about to do, and you type `ERASE` to go on. Windows asks
 | `--hostname`, `--user`, `--wifi`, `--country`, `--timezone`, `--keyboard` | the first-boot settings, instead of being asked |
 | `--ssh-key FILE` | a public key (e.g. `id_ed25519.pub`) that can log in; repeatable |
 | `--no-ssh`, `--wifi-hidden` | leave SSH off; the Wi-Fi network doesn't show its name |
+| `--no-usb-console` | leave the [USB console](#usb-console-pi-zero) off |
 | `--no-setup` | write the image exactly as it is |
 | `--no-prompt`, `-y` | ask nothing (for scripts): set the passwords in `FIRMWAREWRITER_PASSWORD` and `FIRMWAREWRITER_WIFI_PASSWORD`, or give `--password-hash` |
+
+### USB console (Pi Zero)
+
+On a Pi Zero, Zero W or Zero 2 W, the card also turns the port marked **USB** (next to the HDMI port, not PWR IN) into a serial port for a computer. With a USB cable that carries data (some only charge), the computer gets the Pi's login prompt and then a shell, like SSH but with no network. So it still works when the Pi isn't on the Wi-Fi. Windows 10 and later need no driver for it.
+
+```powershell
+python -m firmwarewriter pi console          # finds the Pi's COM port; Ctrl+] ends it
+```
+
+It waits for the Pi to show up, and to come back when the Pi restarts. On the very first start, the console comes up a few minutes in, after the Pi has set itself up. PuTTY works too: Serial, the COM port named "USB Serial Device", speed 115200. `pi console --save pi-console.ps1` saves the console as a PowerShell script for a PC without FirmwareWriter. On Linux it's `/dev/ttyACM0`.
+
+How: `dtoverlay=dwc2` for the Zero family in `config.txt`, `modules-load=dwc2,g_serial` in `cmdline.txt`, and through cloud-init a login on `/dev/ttyGS0` whenever it appears (a udev rule). Other Pis take their power through the one port that could do this, so they're left as they are; leave it out with `--no-usb-console`.
 
 **Safety.** Only USB drives and SD cards can be written, never the disk Windows runs from, and none bigger than 512 GB unless you add `--allow-big-disk`. `pi disks` says why each other disk can't be used. Right before writing, the disk is checked again: if the card was swapped for another one, nothing is written. The card's partition table (its first MiB) is written last, after the rest of the image matches the official checksum. So a card where something went wrong doesn't look like it has a working system on it. Afterwards the whole card is read back and compared (`--no-verify` skips that).
 
@@ -193,6 +206,7 @@ python -m firmwarewriter build -m <project> -i <base.iso> [options]
 python -m firmwarewriter pi list [--all]       Raspberry Pi OS images in the official list
 python -m firmwarewriter pi disks              USB drives and SD cards on this PC
 python -m firmwarewriter pi write (--os NAME | --image FILE) (--disk N | --output FILE) [options]
+python -m firmwarewriter pi console [--port COMn] [--save FILE.ps1]   log in to a Pi Zero over USB
 ```
 
 ## Good to know

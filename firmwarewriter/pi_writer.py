@@ -15,7 +15,7 @@ from typing import Callable
 
 from .disks import CHUNK, DiskError, FileDevice, open_disk
 from .fat import FatError, FatVolume
-from .pi_os import ImageReader, PiError, patch_cmdline
+from .pi_os import ImageReader, PiError, patch_cmdline, patch_config
 
 HOLD = 1 << 20
 FAT_TYPES = {0x01, 0x04, 0x06, 0x0B, 0x0C, 0x0E}
@@ -38,6 +38,7 @@ class WriteJob:
     disk_identity: dict | None = None   # what the disk looked like when the user said yes
     boot_files: dict[str, str] = field(default_factory=dict)
     country: str | None = None
+    usb_console: bool = False
     verify: bool = True
 
     def to_json(self) -> str:
@@ -171,16 +172,27 @@ def verify(dev, length: int, expected: str, progress: Progress,
                         "out or fake; try another one.")
 
 
-def apply_first_boot(dev, files: dict[str, str], country: str | None, log: Callable[[str], None]) -> None:
+def apply_first_boot(dev, files: dict[str, str], country: str | None, log: Callable[[str], None],
+                     usb_console: bool = False) -> None:
     vol = boot_volume(dev)
     wanted = dict(files)
-    if country:
+    if country or usb_console:
         try:
             cmdline = vol.read_file("cmdline.txt").decode("utf-8")
         except FatError:
+            if usb_console:
+                raise PiError("the image's boot partition has no cmdline.txt, so the USB console can't be "
+                              "set up: add --no-usb-console") from None
             cmdline = None
         if cmdline is not None:
-            wanted["cmdline.txt"] = patch_cmdline(cmdline, country)
+            wanted["cmdline.txt"] = patch_cmdline(cmdline, country, usb_console)
+    if usb_console:
+        try:
+            config = vol.read_file("config.txt").decode("utf-8")
+        except FatError:
+            raise PiError("the image's boot partition has no config.txt, so the USB console can't be "
+                          "set up: add --no-usb-console") from None
+        wanted["config.txt"] = patch_config(config)
     try:
         for name, text in wanted.items():
             vol.write_file(name, text.encode("utf-8"))
@@ -221,8 +233,8 @@ def run_job(job: WriteJob, log: Callable[[str], None], progress: Progress,
         if job.verify:
             verify(dev, length, written, progress, should_stop)
             log("Read it back: it matches what was written.")
-        if job.boot_files or job.country:
-            apply_first_boot(dev, job.boot_files, job.country, log)
+        if job.boot_files or job.country or job.usb_console:
+            apply_first_boot(dev, job.boot_files, job.country, log, job.usb_console)
     finally:
         dev.close()
 

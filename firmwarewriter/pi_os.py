@@ -483,6 +483,7 @@ class FirstBoot:
     country: str | None = None
     timezone: str | None = None
     keyboard: str | None = None
+    usb_console: bool = False         # a login over a USB cable (Pi Zero family)
 
     def describe(self) -> list[str]:
         lines = []
@@ -502,6 +503,8 @@ class FirstBoot:
             lines.append(f"Time zone: {self.timezone}")
         if self.keyboard:
             lines.append(f"Keyboard: {self.keyboard}")
+        if self.usb_console:
+            lines.append("USB console: on (log in over a USB cable, on a Pi Zero)")
         return lines
 
 
@@ -534,6 +537,8 @@ def user_data(fb: FirstBoot) -> str:
         lines.append("")
     if fb.ssh:
         lines += ["enable_ssh: true", f"ssh_pwauth: {'true' if fb.password_hash else 'false'}", ""]
+    if fb.usb_console:
+        lines += USB_CONSOLE_USER_DATA.splitlines()
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -563,15 +568,93 @@ def network_config(fb: FirstBoot) -> str | None:
     return "\n".join(lines) + "\n"
 
 
-def patch_cmdline(text: str, country: str | None) -> str:
-    """Add (or change) the Wi-Fi country on the kernel command line, as Raspberry Pi Imager does."""
-    if not country:
+def patch_cmdline(text: str, country: str | None, usb_console: bool = False) -> str:
+    """Add (or change) the Wi-Fi country on the kernel command line, as Raspberry Pi Imager does;
+    and for the USB console, the modules it needs (added to a modules-load= already there)."""
+    if not country and not usb_console:
         return text
     body = text.rstrip("\r\n")
     ending = text[len(body):] or "\n"
-    words = [w for w in body.split() if not w.startswith("cfg80211.ieee80211_regdom=")]
-    words.append(f"cfg80211.ieee80211_regdom={country}")
+    words = body.split()
+    if country:
+        words = [w for w in words if not w.startswith("cfg80211.ieee80211_regdom=")]
+        words.append(f"cfg80211.ieee80211_regdom={country}")
+    if usb_console:
+        old = [w for w in words if w.startswith("modules-load=")]
+        modules = [m for w in old for m in w[len("modules-load="):].split(",") if m]
+        modules += [m for m in USB_CONSOLE_MODULES if m not in modules]
+        words = [w for w in words if not w.startswith("modules-load=")]
+        words.append("modules-load=" + ",".join(modules))
     return " ".join(words) + ending
+
+
+# -- the USB console -------------------------------------------------------------------------
+# A Pi Zero's port marked USB (next to its HDMI port) can be a serial port for a computer: with a
+# cable that carries data, the computer gets the Pi's login prompt, like SSH but with no network.
+# That takes the dwc2 USB driver (config.txt), the g_serial module (cmdline.txt), and a login on
+# /dev/ttyGS0. Only the Zero family can do it: other Pis take their power through the one port
+# that could. Windows 10 and later need no driver: it's a "USB Serial Device" (COM port).
+
+USB_CONSOLE_MODULES = ("dwc2", "g_serial")
+USB_CONSOLE_MARK = "# FirmwareWriter: the USB console"
+USB_CONSOLE_CONFIG = f"""{USB_CONSOLE_MARK} (a login over a USB cable in the port marked USB)
+[pi0]
+dtoverlay=dwc2
+[all]
+"""
+USB_CONSOLE_UDEV = ('SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", '
+                    'ENV{SYSTEMD_WANTS}+="serial-getty@ttyGS0.service"')
+USB_CONSOLE_PROFILE = """\
+# On the USB console, ask the computer's window how big it is, so programs like nano fill it.
+# Type  resize_console  after making the window bigger or smaller.
+if [ -n "${BASH_VERSION-}" ] && [ "$(tty 2>/dev/null)" = /dev/ttyGS0 ]; then
+  resize_console() {
+    local old rows cols
+    old=$(stty -g) || return
+    stty raw -echo min 0 time 10
+    printf '\\e7\\e[999;999H\\e[6n\\e8'
+    IFS='[;' read -r -d R _ rows cols
+    stty "$old"
+    case "$rows$cols" in ''|*[!0-9]*) return ;; esac
+    stty rows "$rows" cols "$cols"
+  }
+  resize_console
+fi
+"""
+
+
+def _indent(text: str, by: str) -> str:
+    return "".join(by + line if line.strip() else line for line in text.splitlines(keepends=True))
+
+
+# The login starts whenever /dev/ttyGS0 appears (the udev rule), from the second start on. On the
+# first, the port is already there before cloud-init writes the rule, so bootcmd starts it then.
+USB_CONSOLE_USER_DATA = f"""\
+# The USB console: a login on /dev/ttyGS0, the serial port a computer sees over a USB cable.
+write_files:
+- path: /etc/udev/rules.d/90-usb-console.rules
+  content: |
+    # Written by FirmwareWriter: a login on the USB console whenever it appears.
+    {USB_CONSOLE_UDEV}
+- path: /etc/profile.d/usb-console.sh
+  content: |
+{_indent(USB_CONSOLE_PROFILE, "    ")}
+bootcmd:
+- |
+  if [ -e /dev/ttyGS0 ] || [ -n "$(ls /sys/class/udc 2>/dev/null)" ]; then
+    systemctl start --no-block serial-getty@ttyGS0.service
+  fi
+"""
+
+
+def patch_config(text: str) -> str:
+    """config.txt with the dwc2 USB driver for the Pi Zero family (unchanged if it's there already)."""
+    if USB_CONSOLE_MARK in text:
+        return text
+    newline = "\r\n" if "\r\n" in text else "\n"
+    body = text.rstrip("\r\n \t")
+    block = USB_CONSOLE_CONFIG.replace("\n", newline)
+    return (body + newline + newline if body else "") + block
 
 
 def boot_files(fb: FirstBoot) -> dict[str, str]:

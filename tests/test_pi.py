@@ -12,9 +12,10 @@ import pytest
 from firmwarewriter import cli
 from firmwarewriter.disks import Disk, DiskError, FileDevice, Partition, parse_disks
 from firmwarewriter.pi_cli import Bar, _relay
-from firmwarewriter.pi_os import (FirstBoot, ImageReader, PiError, boot_files, check_hostname, check_username,
-                                  check_wifi, find_image, network_config, parse_catalog, patch_cmdline,
-                                  sha512_crypt, user_data, wpa_psk)
+from firmwarewriter.pi_console import cmd_pi_console, console_script
+from firmwarewriter.pi_os import (USB_CONSOLE_PROFILE, FirstBoot, ImageReader, PiError, boot_files, check_hostname,
+                                  check_username, check_wifi, find_image, network_config, parse_catalog,
+                                  patch_cmdline, patch_config, sha512_crypt, user_data, wpa_psk)
 from firmwarewriter.pi_writer import (HOLD, Stopped, WriteJob, apply_first_boot, boot_volume,
                                       check_first_boot_support, run_job, verify, write_image)
 from tests.fatfactory import CMDLINE, META_DATA, make_disk_image, make_fat, pi_boot_files
@@ -305,6 +306,24 @@ def test_cli_writes_an_image_file(pi_image, tmp_path, monkeypatch, capsys):
     net = vol.read_file("network-config").decode()
     assert wpa_psk("Church Staff", "wifi-pass-1") in net and "wifi-pass-1" not in net
     assert b"pi-pass" not in out.read_bytes()
+    # The USB console is on unless --no-usb-console
+    assert "USB console: on" in printed and "pi console" in printed
+    assert vol.read_file("cmdline.txt").decode().split()[-1] == "modules-load=dwc2,g_serial"
+    assert vol.read_file("config.txt").decode().endswith("[pi0]\ndtoverlay=dwc2\n[all]\n")
+    assert [f["path"] for f in data["write_files"]] == ["/etc/udev/rules.d/90-usb-console.rules",
+                                                        "/etc/profile.d/usb-console.sh"]
+
+
+def test_cli_without_the_usb_console(pi_image, tmp_path, capsys):
+    folder, raw, sha = pi_image
+    out = tmp_path / "custom.img"
+    assert cli.main(["pi", "write", "--image", str(folder / "pi.img"), "--sha256", sha, "--output", str(out),
+                     "--no-prompt", "--hostname", "hall-tv", "--no-usb-console", "-q"]) == 0
+    assert "USB console" not in capsys.readouterr().out
+    vol = boot_volume(FileDevice(out))
+    assert vol.read_file("cmdline.txt") == CMDLINE
+    assert vol.read_file("config.txt") == b"dtparam=audio=on\n[all]\n"
+    assert "write_files" not in yaml.safe_load(vol.read_file("user-data"))
 
 
 def test_cli_no_setup_writes_the_image_as_it_is(pi_image, tmp_path):
@@ -481,3 +500,91 @@ def test_progress_bar_fits_the_window(columns, monkeypatch, capsys):
     lines = capsys.readouterr().out.replace("\n", "").split("\r")[1:]
     assert len(lines) == 3 and all(len(line) < columns for line in lines), lines
     assert lines[-1].endswith("100.0%")
+
+
+# -- the USB console --------------------------------------------------------------------------
+
+def test_usb_console_user_data():
+    data = yaml.safe_load(user_data(_fb(usb_console=True)))
+    assert data["users"][0]["name"] == "carol"                       # the rest is still there
+    rule, profile = data["write_files"]
+    assert rule["path"] == "/etc/udev/rules.d/90-usb-console.rules"
+    assert rule["content"].splitlines()[-1] == ('SUBSYSTEM=="tty", KERNEL=="ttyGS0", TAG+="systemd", '
+                                                'ENV{SYSTEMD_WANTS}+="serial-getty@ttyGS0.service"')
+    assert profile["path"] == "/etc/profile.d/usb-console.sh" and profile["content"] == USB_CONSOLE_PROFILE
+    assert r"printf '\e7\e[999;999H\e[6n\e8'" in profile["content"]
+    [boot] = data["bootcmd"]
+    assert "systemctl start --no-block serial-getty@ttyGS0.service" in boot and "/sys/class/udc" in boot
+    assert "write_files" not in yaml.safe_load(user_data(_fb()))
+    assert "USB console: on (log in over a USB cable, on a Pi Zero)" in _fb(usb_console=True).describe()
+
+
+def test_usb_console_cmdline():
+    plain = "console=serial0,115200 console=tty1 root=PARTUUID=1f14e0c0-02 rootwait resize\n"
+    once = patch_cmdline(plain, "US", usb_console=True)
+    assert once == plain[:-1] + " cfg80211.ieee80211_regdom=US modules-load=dwc2,g_serial\n"
+    assert patch_cmdline(once, "US", usb_console=True) == once                         # not added twice
+    assert patch_cmdline(plain, None, usb_console=True).endswith(" resize modules-load=dwc2,g_serial\n")
+    theirs = patch_cmdline("rootwait modules-load=i2c-dev,dwc2 quiet\r\n", None, usb_console=True)
+    assert theirs == "rootwait quiet modules-load=i2c-dev,dwc2,g_serial\r\n"          # merged, not repeated
+    assert patch_cmdline(plain, None) == plain
+
+
+def test_usb_console_config_txt():
+    image_config = "dtparam=audio=on\n\n[cm5]\ndtoverlay=dwc2,dr_mode=host\n\n[all]\n\n"
+    patched = patch_config(image_config)
+    assert patched.startswith("dtparam=audio=on\n\n[cm5]\ndtoverlay=dwc2,dr_mode=host\n\n[all]\n\n# ")
+    assert patched.endswith("\n[pi0]\ndtoverlay=dwc2\n[all]\n")    # only the Zero family; then back to all
+    assert patch_config(patched) == patched
+    assert "\n" not in patch_config("a=1\r\n").replace("\r\n", "")    # keeps Windows line endings
+    assert patch_config("").startswith("# FirmwareWriter: the USB console")
+
+
+def test_usb_console_needs_config_txt(tmp_path):
+    boot = make_fat(False, 8, [f for f in pi_boot_files() if f[0] != "CONFIG.TXT"])
+    out = tmp_path / "card.img"
+    out.write_bytes(make_disk_image(boot))
+    with pytest.raises(PiError, match="no config.txt.*--no-usb-console"):
+        apply_first_boot(FileDevice(out), {}, None, print, usb_console=True)
+
+
+def test_pi_console_saves_its_script(tmp_path, capsys):
+    target = tmp_path / "pi-console.ps1"
+    assert cli.main(["pi", "console", "--save", str(target)]) == 0
+    raw = target.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    text = raw.decode("utf-8-sig")
+    assert "{VERSION}" not in text and "USB\\VID_0525&PID_A4A7" in text and "Lobby" not in text
+    assert cli.main(["pi", "console", "--save", str(tmp_path / "x.txt")]) == 1
+    assert cli.main(["pi", "console", "--port", "5"]) == 1
+    assert "isn't a COM port" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell")
+def test_pi_console_script_parses(tmp_path):
+    import subprocess
+    script = tmp_path / "pi-console.ps1"
+    script.write_text(console_script(), encoding="utf-8-sig")
+    check = ("$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile("
+             f"'{script}', [ref]$null, [ref]$e); $e.Count")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True)
+    assert out.stdout.strip() == "0", out.stdout + out.stderr
+
+
+def test_pi_console_runs_powershell(monkeypatch):
+    import argparse
+    calls = []
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr("subprocess.call", lambda cmd: calls.append((cmd, open(cmd[5], encoding="utf-8-sig").read())) or 0)
+    assert cmd_pi_console(argparse.Namespace(port="com7", save=None)) == 0
+    [(cmd, text)] = calls
+    assert cmd[1:5] == ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] and cmd[6:] == ["-Port", "COM7"]
+    assert text == console_script()
+    assert not os.path.exists(cmd[5])                                   # the script is cleaned up
+
+
+def test_pi_console_elsewhere(monkeypatch, capsys):
+    import argparse
+    monkeypatch.setattr("sys.platform", "linux")
+    assert cmd_pi_console(argparse.Namespace(port=None, save=None)) == 0
+    assert "/dev/ttyACM0" in capsys.readouterr().out

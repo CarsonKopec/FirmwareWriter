@@ -3,6 +3,7 @@
     python -m firmwarewriter pi list                 the Raspberry Pi OS images in the official list
     python -m firmwarewriter pi disks                USB drives and SD cards on this PC
     python -m firmwarewriter pi write --os lite-32 --disk 2
+    python -m firmwarewriter pi console              log in to a Pi Zero over a USB cable
 
 On Windows, writing to a disk needs administrator rights. When this isn't already running as
 administrator, Windows asks for permission and the writing runs in a hidden window; its
@@ -21,6 +22,7 @@ from pathlib import Path
 
 from .disks import Disk, DiskError, fmt_gb, is_admin, list_disks
 from .fat import FatError
+from .pi_console import add_console_parser
 from .pi_os import (SHORT_NAMES, FirstBoot, PiError, PiImage, check_country, check_hostname, check_keyboard,
                     check_password, check_ssh_key, check_timezone, check_username, check_wifi,
                     default_cache_dir, download, fetch_catalog, find_image, boot_files, raspberry_pi_os,
@@ -149,7 +151,7 @@ def _ask_secret(prompt: str, check=None, twice: bool = False, allow_empty: bool 
 
 
 def gather_first_boot(args, interactive: bool) -> FirstBoot:
-    fb = FirstBoot(ssh=not args.no_ssh)
+    fb = FirstBoot(ssh=not args.no_ssh, usb_console=not args.no_usb_console)
     for key_file in args.ssh_key:
         try:
             lines = Path(key_file).read_text(encoding="utf-8").splitlines()
@@ -317,12 +319,14 @@ def cmd_pi_write(args) -> int:
     files = boot_files(fb) if fb else {}
     if files:
         log("Checking that the image can be set up for its first boot...")
-        check_first_boot_support(str(local), list(files))
+        check_first_boot_support(str(local), list(files) + (["cmdline.txt", "config.txt"]
+                                                            if fb and fb.usb_console else []))
 
     job = WriteJob(image=str(local), image_name=name, extract_size=extract_size, extract_sha256=extract_sha,
                    disk=disk.number if disk else None, output=str(output) if output else None,
                    disk_identity=disk.identity() if disk else None, boot_files=files,
-                   country=fb.country if fb else None, verify=not args.no_verify)
+                   country=fb.country if fb else None, usb_console=bool(fb and fb.usb_console),
+                   verify=not args.no_verify)
     if disk and not is_admin():
         code = run_elevated_job(job, bar, log)
     else:
@@ -350,6 +354,9 @@ def _finished(disk: Disk | None, output: Path | None, fb: FirstBoot | None) -> N
         if fb.ssh and fb.username:
             host = f"{fb.hostname or 'raspberrypi'}.local"
             print(f"Then log in with:  ssh {fb.username}@{host}")
+        if fb.usb_console:
+            print("On a Pi Zero, you can also log in over a USB cable in its port marked USB (next to")
+            print("its HDMI port), with no network:  python -m firmwarewriter pi console")
 
 
 def run_elevated_job(job: WriteJob, bar: Bar, log) -> int:
@@ -477,6 +484,8 @@ def add_pi_parser(sub) -> None:
     setup.add_argument("--country", help="the Wi-Fi country code, e.g. US (default: this PC's)")
     setup.add_argument("--timezone", help="e.g. America/New_York (default: this PC's)")
     setup.add_argument("--keyboard", help="keyboard layout, e.g. us (default: this PC's)")
+    setup.add_argument("--no-usb-console", action="store_true",
+                       help="don't make the port marked USB on a Pi Zero a login over a USB cable")
     setup.add_argument("--no-setup", action="store_true", help="write the image as it is, without first-boot setup")
     other = w.add_argument_group("other")
     other.add_argument("--no-prompt", action="store_true", help="don't ask anything; use only what's given here")
@@ -484,6 +493,8 @@ def add_pi_parser(sub) -> None:
     other.add_argument("--no-verify", action="store_true", help="don't read the card back to check it")
     other.add_argument("-q", "--quiet", action="store_true", help="no progress bars")
     w.set_defaults(func=cmd_pi_write)
+
+    add_console_parser(pisub)
 
     job = pisub.add_parser("_job", help=argparse.SUPPRESS)
     job.add_argument("job")
