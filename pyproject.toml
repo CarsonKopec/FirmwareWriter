@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firmwarewriter"
-version = "0.1.0"
-description = "Copy the firmware files listed in a project's firmware.json into a bootable ISO"
+version = "0.2.0"
+description = "Copy a project's firmware into a bootable ISO, or write Raspberry Pi OS to an SD card"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["pycdlib>=1.23"]

@@ -1,4 +1,4 @@
-"""Command line: python -m firmwarewriter {build,check,info,gui}."""
+"""Command line: python -m firmwarewriter {build,check,info,init,pi,gui}."""
 from __future__ import annotations
 
 import argparse
@@ -6,10 +6,28 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .builder import BACKENDS, build, default_output_path, prepare
-from .isoinspect import IsoError, inspect_iso
+from .disks import DiskError
+from .fat import FatError
 from .manifest import (DEFAULT_MANIFEST_NAME, ManifestError, load_manifest, new_manifest, resolve,
                        save_manifest, scan_for_firmware)
+from .pi_cli import add_pi_parser
+from .pi_os import PiError
+
+# builder.BACKENDS. The ISO modules are imported only by the commands that use them, so the
+# Raspberry Pi commands also work where pycdlib isn't installed.
+ISO_BACKENDS = ("auto", "pycdlib", "xorriso")
+
+
+class CliError(Exception):
+    pass
+
+
+def _iso_modules():
+    try:
+        from . import builder, isoinspect
+    except ImportError as exc:
+        raise CliError(f"working with ISOs needs pycdlib: pip install -r requirements.txt ({exc})") from exc
+    return builder, isoinspect
 
 
 def _fmt_size(n: int) -> str:
@@ -57,7 +75,8 @@ def cmd_check(args) -> int:
 
 
 def cmd_info(args) -> int:
-    info = inspect_iso(args.iso)
+    _, isoinspect = _iso_modules()
+    info = isoinspect.inspect_iso(args.iso)
     print(info.path)
     for line in info.describe():
         print(f"  {line}")
@@ -65,8 +84,9 @@ def cmd_info(args) -> int:
 
 
 def cmd_build(args) -> int:
-    prepared = prepare(args.manifest, args.iso, args.kernel_param)
-    output = Path(args.output) if args.output else default_output_path(prepared.manifest, args.iso)
+    builder, _ = _iso_modules()
+    prepared = builder.prepare(args.manifest, args.iso, args.kernel_param)
+    output = Path(args.output) if args.output else builder.default_output_path(prepared.manifest, args.iso)
     for w in prepared.warnings:
         print(f"WARNING: {w}")
     if args.dry_run:
@@ -85,7 +105,7 @@ def cmd_build(args) -> int:
         if fraction >= 1.0:
             sys.stdout.write("\n")
 
-    result = build(prepared, output, backend=args.backend, force=args.force,
+    result = builder.build(prepared, output, backend=args.backend, force=args.force,
                    log=print, progress=None if args.quiet else progress, wsl_distro=args.wsl_distro)
     print(f"Built {result.output} with {result.backend}")
     for w in result.warnings:
@@ -118,7 +138,8 @@ def cmd_init(args) -> int:
 def make_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="firmwarewriter",
-        description="Copy the firmware files listed in a project's firmware.json into a bootable ISO.")
+        description="Copy the firmware files listed in a project's firmware.json into a bootable ISO, "
+                    "or write Raspberry Pi OS to an SD card (the pi command).")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = p.add_subparsers(dest="command")
 
@@ -126,7 +147,7 @@ def make_parser() -> argparse.ArgumentParser:
     b.add_argument("-m", "--manifest", default=".", help="firmware.json, or the project folder containing it (default: current folder)")
     b.add_argument("-i", "--iso", required=True, help="the base ISO, e.g. a Linux live ISO")
     b.add_argument("-o", "--output", help="where to write the new ISO (default: <iso name>-<project>.iso in the project folder)")
-    b.add_argument("-b", "--backend", choices=BACKENDS, default="auto",
+    b.add_argument("-b", "--backend", choices=ISO_BACKENDS, default="auto",
                    help="auto: pycdlib, or xorriso when the ISO has a USB boot sector pycdlib can't keep")
     b.add_argument("-k", "--kernel-param", action="append", default=[], metavar="PARAM",
                    help="extra kernel parameter for the boot menus (repeatable)")
@@ -150,6 +171,8 @@ def make_parser() -> argparse.ArgumentParser:
     i.add_argument("iso")
     i.set_defaults(func=cmd_info)
 
+    add_pi_parser(sub)
+
     g = sub.add_parser("gui", help="open the graphical interface (the default with no arguments)")
     g.add_argument("-m", "--manifest", help="firmware.json to open")
     g.add_argument("-i", "--iso", help="base ISO to preselect")
@@ -163,6 +186,16 @@ def cmd_gui(args) -> int:
     return 0
 
 
+def _known_errors() -> tuple[type[Exception], ...]:
+    errors: list[type[Exception]] = [ManifestError, PiError, DiskError, FatError, CliError]
+    try:
+        from .isoinspect import IsoError
+        errors.append(IsoError)
+    except ImportError:
+        pass
+    return tuple(errors)
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = make_parser()
@@ -171,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(["gui"])
     try:
         return args.func(args)
-    except (ManifestError, IsoError) as exc:
+    except _known_errors() as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

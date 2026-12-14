@@ -2,6 +2,8 @@
 
 FirmwareWriter puts your project's firmware into a bootable ISO. You pick a base ISO (for example an Ubuntu or Debian live ISO) and choose which files go where. You can also set up the live system: hostname, time zone, language, a command that runs at boot, and files placed right inside the OS (driver firmware, udev rules, tools). Write the result to a USB stick, boot the hardware, and your firmware is ready to use.
 
+It also writes **Raspberry Pi OS** to an SD card, set up for its first boot with the Pi's name, a user, Wi-Fi and SSH: see [Raspberry Pi SD cards](#raspberry-pi-sd-cards).
+
 ```
 your-project/                         base ISO (e.g. Ubuntu live)
 ├── firmware.json  ──────┐                    │
@@ -136,6 +138,44 @@ Installing xorriso:
 - **Windows, WSL:** `sudo apt install xorriso` inside your distro. It's found automatically; pick a distro with `--wsl-distro`.
 - **Linux:** `sudo apt install xorriso` / `sudo dnf install xorriso`. **macOS:** `brew install xorriso`.
 
+## Raspberry Pi SD cards
+
+A Raspberry Pi doesn't boot from an ISO: its SD card holds a disk image, written onto the card as it is. `pi write` downloads Raspberry Pi OS from Raspberry Pi's official list (the one Raspberry Pi Imager uses), checks it, writes it to the card, and sets up the Pi's first boot.
+
+```powershell
+python -m firmwarewriter pi disks                        # find the SD card's disk number
+python -m firmwarewriter pi write --os lite-32 --disk 2
+```
+
+It asks for anything not given on the command line:
+
+- the Pi's name on the network (default `raspberrypi`)
+- a username and password (typed twice; it isn't shown)
+- the Wi-Fi network and its password (leave the name empty for a wired network only)
+- the Wi-Fi country, time zone and keyboard layout (this PC's are offered)
+
+It then shows what it's about to do, and you type `ERASE` to go on. Windows asks for permission (writing to a disk needs administrator rights). The writing runs in the background, and its progress shows in the same window. When it's done, put the card in the Pi and turn it on. (If Windows offers to format a drive right after writing, choose **Cancel**: that's the Pi's Linux partition, which Windows can't read.) The first start takes a few minutes, because the Pi sets itself up and restarts once. Then log in with `ssh <user>@<name>.local`.
+
+| Option | |
+|---|---|
+| `--os NAME` | `lite-32` (the default), `lite-64`, `desktop-32`, `desktop-64`, `full-32`, `full-64`, or a full name from `pi list` |
+| `--image FILE` | an image file instead (`.img`, `.img.xz`, `.img.gz`, `.img.bz2`, `.zip`); `--sha256` to check it |
+| `-d`, `--disk N` | the disk to erase and write, from `pi disks` |
+| `-o`, `--output FILE` | write an image file instead (on any OS); copy it with dd or balenaEtcher |
+| `--hostname`, `--user`, `--wifi`, `--country`, `--timezone`, `--keyboard` | the first-boot settings, instead of being asked |
+| `--ssh-key FILE` | a public key (e.g. `id_ed25519.pub`) that can log in; repeatable |
+| `--no-ssh`, `--wifi-hidden` | leave SSH off; the Wi-Fi network doesn't show its name |
+| `--no-setup` | write the image exactly as it is |
+| `--no-prompt`, `-y` | ask nothing (for scripts): set the passwords in `FIRMWAREWRITER_PASSWORD` and `FIRMWAREWRITER_WIFI_PASSWORD`, or give `--password-hash` |
+
+**Safety.** Only USB drives and SD cards can be written, never the disk Windows runs from, and none bigger than 512 GB unless you add `--allow-big-disk`. `pi disks` says why each other disk can't be used. Right before writing, the disk is checked again: if the card was swapped for another one, nothing is written. The card's partition table (its first MiB) is written last, after the rest of the image matches the official checksum. So a card where something went wrong doesn't look like it has a working system on it. Afterwards the whole card is read back and compared (`--no-verify` skips that).
+
+**Passwords.** The login password goes on the card only as a SHA-512 crypt hash, like `/etc/shadow`, and the Wi-Fi password only as its WPA key. Neither is printed or kept on this PC. A Wi-Fi network that only allows WPA3 needs its password as it is, so it can't be set up this way; use a wired network for the first boot.
+
+**How the first boot is set up.** Raspberry Pi OS 13 ("trixie") and newer set themselves up with cloud-init, from files on the card's boot partition. FirmwareWriter fills in `user-data` (name, user, SSH, time zone, keyboard) and `network-config` (the Wi-Fi, for netplan). It also adds the Wi-Fi country to `cmdline.txt`, the same way Raspberry Pi Imager does. It edits the boot partition's FAT filesystem directly, so the card doesn't have to be mounted. The older Raspberry Pi OS 12 ("bookworm", "Legacy" in the list) doesn't use cloud-init, so write it with `--no-setup`.
+
+Downloads are kept in `%LOCALAPPDATA%\FirmwareWriter\images` (`~/.cache/firmwarewriter/images` elsewhere; `--cache` to change it), and checked again before they're used. Writing to a disk works on Windows for now; `--output` works everywhere. The `pi` commands don't need pycdlib.
+
 ## Command line
 
 ```
@@ -150,6 +190,9 @@ python -m firmwarewriter build -m <project> -i <base.iso> [options]
   -f, --force              overwrite the output file
   -n, --dry-run            show the plan, write nothing
       --wsl-distro NAME    run xorriso in this WSL distro
+python -m firmwarewriter pi list [--all]       Raspberry Pi OS images in the official list
+python -m firmwarewriter pi disks              USB drives and SD cards on this PC
+python -m firmwarewriter pi write (--os NAME | --image FILE) (--disk N | --output FILE) [options]
 ```
 
 ## Good to know
@@ -170,4 +213,4 @@ pip install pytest
 python -m pytest
 ```
 
-The tests build small Linux-style ISOs themselves, so nothing is downloaded. The xorriso tests run when xorriso is installed. The boot-script test needs a POSIX shell, so on Windows it runs in WSL.
+The tests build small Linux-style ISOs themselves, so nothing is downloaded. The xorriso tests run when xorriso is installed. The boot-script test needs a POSIX shell, so on Windows it runs in WSL. The Raspberry Pi tests build small FAT16/FAT32 boot partitions and disk images the same way. When `fsck.fat` is installed (on Windows: in WSL), it checks the edited filesystems too. The password hash and Wi-Fi key are checked against their published test vectors.
